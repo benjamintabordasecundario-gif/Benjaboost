@@ -3,8 +3,10 @@ package com.benja.boost
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.widget.*
+import rikka.shizuku.Shizuku
 
 class MainActivity : Activity() {
     private val scales = intArrayOf(100, 90, 80, 70, 60, 50)
@@ -31,7 +33,6 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
-    // Al volver al launcher (saliste del juego) se restaura todo
     override fun onResume() { super.onResume(); if (applied) restore(false) }
 
     private fun options(name: String, pkg: String) {
@@ -63,17 +64,24 @@ class MainActivity : Activity() {
             .map { "settings put global $it 0" }
         lastPkg = pkg
         Thread {
-            val ok = sh(cmds.joinToString("; "))
+            val r = run(cmds.joinToString("; "))
             runOnUiThread {
-                if (ok) { applied = true }
-                else AlertDialog.Builder(this).setTitle("Sin permisos de shell")
-                    .setMessage("Sin root no puedo aplicar los ajustes. Por ADB podés correr:\n\n" + cmds.joinToString("\n") +
-                        "\n\nLuego restaurá con: wm size reset")
-                    .setPositiveButton("OK", null).show()
-                packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) }
+                when (r) {
+                    0 -> { applied = true; launch(pkg) }
+                    1 -> Toast.makeText(this, "Aceptá el permiso de Shizuku y tocá Jugar otra vez", Toast.LENGTH_LONG).show()
+                    else -> {
+                        AlertDialog.Builder(this).setTitle("Sin permisos")
+                            .setMessage("Abrí Shizuku e iniciá el servicio (o usá root). Mientras tanto, por ADB:\n\n" + cmds.joinToString("\n") +
+                                "\n\nRestaurá con: wm size reset")
+                            .setPositiveButton("OK", null).show()
+                        launch(pkg)
+                    }
+                }
             }
         }.start()
     }
+
+    private fun launch(pkg: String) { packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) } }
 
     private fun restore(toast: Boolean) {
         val cmds = mutableListOf("wm size reset")
@@ -81,13 +89,29 @@ class MainActivity : Activity() {
         cmds += listOf("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
             .map { "settings put global $it 1" }
         Thread {
-            sh(cmds.joinToString("; "))
+            run(cmds.joinToString("; "))
             if (toast) runOnUiThread { Toast.makeText(this, "Restaurado", Toast.LENGTH_SHORT).show() }
         }.start()
         applied = false
     }
 
-    private fun sh(c: String) = try {
-        Runtime.getRuntime().exec(arrayOf("su", "-c", c)).waitFor() == 0
-    } catch (e: Exception) { false }
+    // 0 = ok, 1 = pidiendo permiso a Shizuku, 2 = sin permisos
+    private fun run(c: String): Int {
+        try {
+            if (Shizuku.pingBinder()) {
+                if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                    Shizuku.requestPermission(1)
+                    return 1
+                }
+                val m = Shizuku::class.java.getDeclaredMethod(
+                    "newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java)
+                m.isAccessible = true
+                val p = m.invoke(null, arrayOf("sh", "-c", c), null, null) as Process
+                return if (p.waitFor() == 0) 0 else 2
+            }
+        } catch (e: Throwable) { }
+        return try {
+            if (Runtime.getRuntime().exec(arrayOf("su", "-c", c)).waitFor() == 0) 0 else 2
+        } catch (e: Exception) { 2 }
+    }
 }
